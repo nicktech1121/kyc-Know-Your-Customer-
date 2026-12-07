@@ -1,0 +1,41 @@
+# Environnement & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+storage/
+*.enc
+
+# Node / Frontend
+node_modules/
+.next/
+out/
+dist/
+build/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# Logs & fichiers temporaires
+*.log
+tmp/
+temp/
+
+# Système & éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
