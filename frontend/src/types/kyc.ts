@@ -35,6 +35,14 @@ export interface KycSubmission {
   status: KycStatus;
   confidence_score: number | null;
   review_notes: string | null;
+  document_expiry_date?: string | null;
+  extracted_data?: {
+    expiry_date?: string | null;
+    parsed_expiration_date?: string | null;
+    is_expired?: boolean;
+    [key: string]: unknown;
+  } | null;
+  documents: KycDocument[];
   created_at: string;
   updated_at: string;
   documents: KycDocument[];

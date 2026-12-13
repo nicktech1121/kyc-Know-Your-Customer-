@@ -2,6 +2,7 @@ import json
 import tempfile
 import uuid
 from contextlib import contextmanager
+from datetime import date, datetime
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +20,96 @@ from app.services.storage import storage_service
 
 AUTO_APPROVE_MIN_SCORE = 0.72
 MIN_STATIC_DELTA_YAW = 3.5
+
+
+# >>> AJOUT EXPIRATION : fonctions d'analyse et de rejet automatique si le document est périmétre
+# >>> AJOUT VALIDATION EXPIRATION : contrôle renforcé de validité avant rejet automatique
+def _parse_expiration_date(raw_value: object) -> date | None:
+    """Convertit une date d'expiration valide (MRZ YYMMDD, ISO, FR ou date/datetime) en date."""
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, datetime):
+        parsed = raw_value.date()
+    elif isinstance(raw_value, date):
+        parsed = raw_value
+    else:
+        text = str(raw_value).strip()
+        if not text:
+            return None
+
+        parsed = None
+
+        # Format MRZ à 6 chiffres YYMMDD (ex. "240815" -> 2024-08-15 ; <= 50 => années 2000)
+        if len(text) == 6 and text.isdigit():
+            yy = int(text[:2])
+            mm = int(text[2:4])
+            dd = int(text[4:6])
+            year = 2000 + yy if yy <= 50 else 1900 + yy
+            try:
+                parsed = date(year, mm, dd)
+            except ValueError:
+                parsed = None
+        else:
+            for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y"):
+                try:
+                    parsed = datetime.strptime(text, fmt).date()
+                    break
+                except ValueError:
+                    continue
+
+    if parsed is None:
+        return None
+
+    # Garde-fou de plage calendaire : rejette toute année aberrante (ex. erreur OCR)
+    if not (1990 <= parsed.year <= 2100):
+        return None
+
+    return parsed
+
+
+def _check_expired_document(extracted_data: dict) -> tuple[bool, date | None, str | None]:
+    """
+    Vérifie si extracted_data contient une date d'expiration valide et dépassée.
+    Retourne (is_expired, expiry_dt, reason).
+    """
+    if not isinstance(extracted_data, dict):
+        return False, None, None
+
+    raw_expiry = (
+        extracted_data.get("expiry_date")
+        or extracted_data.get("expiration_date")
+        or extracted_data.get("date_of_expiry")
+        or extracted_data.get("valid_until")
+    )
+    expiry_dt = _parse_expiration_date(raw_expiry)
+
+    # Sans date d'expiration valide et exploitable, pas de rejet automatique par péremption
+    if expiry_dt is None:
+        return False, None, None
+
+    source = extracted_data.get("source")
+
+    # Si la lecture vient d'une MRZ avec checksum invalide, ne pas rejeter automatiquement
+    if source in {"MRZ_TD1", "MRZ_TD3"} and extracted_data.get("mrz_checksum_valid") is False:
+        return False, expiry_dt, None
+
+    # Si la lecture vient du fallback OCR_REGEX, exiger qu'il y ait au moins 2 dates
+    # (pour éviter de confondre une date unique avec l'expiration)
+    if source == "OCR_REGEX":
+        dates_count = extracted_data.get("dates_found_count")
+        if dates_count is not None and int(dates_count) < 2:
+            return False, expiry_dt, None
+
+    if expiry_dt < date.today():
+        reason = (
+            f"Rejet automatique : document d'identité expiré depuis le "
+            f"{expiry_dt.strftime('%d/%m/%Y')}."
+        )
+        return True, expiry_dt, reason
+
+    return False, expiry_dt, None
+# <<< FIN VALIDATION EXPIRATION
+# <<< FIN AJOUT EXPIRATION
 
 
 @contextmanager
@@ -100,7 +191,19 @@ def _decide_status(
     liveness_result: dict,
     active_liveness_result: dict,
     face_result: dict,
+    # >>> AJOUT EXPIRATION : paramètre optionnel indiquant si le document est expiré
+    doc_expired: bool = False,
+    expiration_reason: str | None = None,
+    # <<< FIN AJOUT EXPIRATION
 ) -> tuple[KycStatus, str]:
+    # >>> AJOUT EXPIRATION : rejet immédiat prioritaire avant même le matching facial ou l'approbation
+    if doc_expired:
+        detail = expiration_reason or "Rejet automatique : document d'identité expiré."
+        return (
+            KycStatus.REJECTED,
+            f"{detail} (score={score}).",
+        )
+    # <<< FIN AJOUT EXPIRATION
     # 1. Erreur technique de détection (ex: aucun visage trouvé sur la CNI ou le selfie) -> Revue manuelle
     if face_result.get("error"):
         return (
@@ -225,7 +328,13 @@ def process_submission_sync(submission_id: uuid.UUID, db: Session) -> KycSubmiss
 
     # Extraction structurée MRZ / CNI
     extracted_data = document_parser.extract_structured_data(ocr_lines)
-
+ 
+    # >>> AJOUT EXPIRATION : détection de péremption juste après extraction des données structurées
+    doc_expired, expiry_dt, expiration_reason = _check_expired_document(extracted_data)
+    if expiry_dt is not None and isinstance(extracted_data, dict):
+        extracted_data["parsed_expiration_date"] = expiry_dt.isoformat()
+        extracted_data["is_expired"] = doc_expired
+    # <<< FIN AJOUT EXPIRATION
     # Vivacité passive + vivacité active + comparaison biométrique sur images brutes
     active_liveness_result: dict = {
         "active_checked": False,
@@ -269,9 +378,16 @@ def process_submission_sync(submission_id: uuid.UUID, db: Session) -> KycSubmiss
     score = _compute_confidence_score(
         ocr_lines, extracted_data, liveness_result, active_liveness_result, face_result
     )
+    # >>> AJOUT EXPIRATION : passage de doc_expired et expiration_reason à _decide_status
     next_status, note = _decide_status(
-        score, liveness_result, active_liveness_result, face_result
+        score,
+        liveness_result,
+        active_liveness_result,
+        face_result,
+        doc_expired=doc_expired,
+        expiration_reason=expiration_reason,
     )
+    # <<< FIN AJOUT EXPIRATION
 
     fas_val = liveness_result.get("fas_real_score")
     moire_val = liveness_result.get("moire_ratio")

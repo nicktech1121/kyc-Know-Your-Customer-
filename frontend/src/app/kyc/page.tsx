@@ -1,7 +1,9 @@
+
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { DocumentCameraCapture } from "@/components/DocumentCameraCapture";
 import { ChallengeAction, LiveSelfieCapture } from "@/components/LiveSelfieCapture";
 import {
   clearToken,
@@ -30,14 +32,16 @@ const DOC_SLOTS: {
 }[] = [
   {
     type: "id_front",
-    title: "Pièce d'identité (Recto)",
-    description: "Carte nationale d'identité, passeport ou permis (face avant).",
+    title: "Pièce d'identité (Recto / Page photo)",
+    description:
+      "CNI, passeport ou permis : filmez la face avant ou la page principale avec photo.",
     required: true,
   },
   {
     type: "id_back",
     title: "Pièce d'identité (Verso)",
-    description: "Face arrière de votre carte d'identité (recommandé).",
+    description:
+      "Recommandé pour une CNI ou un permis. Pour un passeport, seule la page photo suffit : vous pouvez ignorer ce champ.",
     required: false,
   },
   {
@@ -53,6 +57,13 @@ export default function KycUploadPage() {
   const [user, setUser] = useState<User | null>(null);
   const [submission, setSubmission] = useState<KycSubmission | null>(null);
   const [uploadingType, setUploadingType] = useState<DocumentType | null>(null);
+  const [capturedDocs, setCapturedDocs] = useState<{
+    id_front: File | null;
+    id_back: File | null;
+  }>({
+    id_front: null,
+    id_back: null,
+  });
   const [submitting, setSubmitting] = useState(false);
   const [, setLastChallenge] = useState<ChallengeAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -87,8 +98,13 @@ export default function KycUploadPage() {
     return () => clearInterval(interval);
   }, [submission]);
 
-  async function handleFileChange(docType: DocumentType, file: File | undefined) {
+  async function handleCapturedDocument(
+    docType: "id_front" | "id_back",
+    file: File | null
+  ) {
+    setCapturedDocs((prev) => ({ ...prev, [docType]: file }));
     if (!file || !submission) return;
+
     setUploadingType(docType);
     setError(null);
     try {
@@ -96,7 +112,7 @@ export default function KycUploadPage() {
       const refreshed = await getSubmission(submission.id);
       setSubmission(refreshed);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Échec de l'upload");
+      setError(err instanceof Error ? err.message : "Échec de l'envoi du document");
     } finally {
       setUploadingType(null);
     }
@@ -191,6 +207,21 @@ export default function KycUploadPage() {
             </span>
           </div>
 
+          {(submission.document_expiry_date ||
+            submission.extracted_data?.parsed_expiration_date ||
+            submission.extracted_data?.expiry_date) && (
+            <p className="text-sm text-slate-600">
+              Date d&apos;expiration détectée :{" "}
+              <strong className="text-slate-900">
+                {
+                  (submission.document_expiry_date ||
+                    submission.extracted_data?.parsed_expiration_date ||
+                    submission.extracted_data?.expiry_date) as string
+                }
+              </strong>
+            </p>
+          )}
+
           {submission.confidence_score !== null && (
             <p className="text-sm text-slate-600">
               Score de confiance automatique :{" "}
@@ -201,69 +232,87 @@ export default function KycUploadPage() {
           )}
 
           {submission.review_notes && (
-            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 whitespace-pre-wrap">
+            <div
+              className={`rounded-lg border p-3 text-xs whitespace-pre-wrap ${
+                submission.status === "rejected"
+                  ? "bg-red-50 border-red-200 text-red-800 font-medium"
+                  : "bg-slate-50 border-slate-200 text-slate-700"
+              }`}
+            >
               {submission.review_notes}
             </div>
           )}
         </section>
 
-        {/* Zone d'upload des documents */}
+
+        {/* Capture instantanée des documents (Recto / Verso) */}
         <section className="grid md:grid-cols-2 gap-4">
-          {DOC_SLOTS.filter((slot) => slot.type !== "selfie").map((slot) => {
+          {DOC_SLOTS.filter(
+            (slot): slot is {
+              type: "id_front" | "id_back";
+              title: string;
+              description: string;
+              required: boolean;
+            } => slot.type === "id_front" || slot.type === "id_back"
+          ).map((slot) => {
             const doc = submission.documents.find((d) => d.doc_type === slot.type);
             const isUploading = uploadingType === slot.type;
 
             return (
               <div
                 key={slot.type}
-                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between"
+                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between space-y-4"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="font-semibold text-slate-900 text-sm">
                       {slot.title}
                     </h2>
-                    {slot.required && (
+                    {slot.required ? (
                       <span className="text-[11px] font-medium text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
                         Requis
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
+                        Optionnel
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-slate-500 mt-1.5">
                     {slot.description}
                   </p>
-                </div>
 
-                <div className="mt-5">
                   {doc ? (
-                    <div className="mb-3 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
+                    <div className="mt-3 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
                       Fichier enregistré ({doc.mime_type.replace("image/", "").toUpperCase()})
                     </div>
                   ) : (
-                    <div className="mb-3 rounded-lg bg-slate-50 border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-500">
-                      Aucun fichier envoyé
+                    <div className="mt-3 rounded-lg bg-slate-50 border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-500">
+                      Aucune capture enregistrée
                     </div>
                   )}
-
-                  {submission.status === "pending" && (
-                    <label className="block w-full text-center cursor-pointer rounded-lg border border-slate-300 hover:bg-slate-50 py-2 text-xs font-medium text-slate-700 transition">
-                      {isUploading
-                        ? "Envoi en cours..."
-                        : doc
-                        ? "Remplacer le fichier"
-                        : "Choisir une image"}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        disabled={isUploading}
-                        onChange={(e) =>
-                          handleFileChange(slot.type, e.target.files?.[0])
-                        }
-                        className="hidden"
-                      />
-                    </label>
-                  )}
                 </div>
+
+                {submission.status === "pending" && (
+                  <div className="space-y-2">
+                    <DocumentCameraCapture
+                      slotType={slot.type}
+                      label={
+                        doc
+                          ? "Reprendre la capture en direct"
+                          : "Filmer / Capturer maintenant"
+                      }
+                      capturedFile={capturedDocs[slot.type]}
+                      onCapture={(file) => void handleCapturedDocument(slot.type, file)}
+                      onClear={() => void handleCapturedDocument(slot.type, null)}
+                    />
+                    {isUploading && (
+                      <p className="text-xs font-medium text-blue-600">
+                        Envoi sécurisé en cours...
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
