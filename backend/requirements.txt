@@ -27,3 +27,6 @@ requests==2.34.2
 httpx==0.28.1
 python-dateutil==2.9.0
 pypdf==6.9.2
+python-jose
+passlib
+opencv-python
